@@ -41,6 +41,8 @@ The main commands are:
 
 The persistent CLI discovers fresh credentials from the user-only registry. On macOS and Linux, it matches the current terminal's process ancestry against live windows before considering workspace paths. Reloads and restarts no longer require replacing the terminal. Terminals created before the first updated activation may need one recreation to receive the stable CLI path.
 
+When upgrading from the temporary macOS registry default, update both CLI and extension, reload each window, and recreate terminals that still carry the old injected `VSCX_RUNTIME_DIR` (or use `VSCX: Open connected terminal`). The new default is `~/Library/Application Support/vscx/runtime`, resolved from the operating-system account home. Intentional runtime-directory overrides remain authoritative.
+
 When ownership is unavailable or a window is still starting, select `--window` or `--workspace` explicitly. Windows and remote terminals may need these selectors. External shells can still select a unique workspace or the sole window. Use `--all` only for intentional fan-out.
 
 ## Understand the security boundary
