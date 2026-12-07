@@ -103,8 +103,8 @@ Prefer `rpc` for a long-lived machine protocol. Prefer direct commands for inter
 ## Recover from connection problems
 
 - `vscx: command not found`: A terminal predating the stable CLI contribution needs one recreation after VSCX activates, or `VSCX: Open connected terminal`.
-- No registered windows: Inspect the resolved registry directory and existence in `vscx doctor` (JSON: `checks.runtimeDirectory` and `checks.runtimeDirectoryExists`). Compare it with the extension's `registryDirPath` from a connected terminal. Match any explicit `VSCX_RUNTIME_DIR` override before checking extension installation or activation. On macOS, missing or empty `TMPDIR` uses the system per-user temporary directory when available.
-- A stale window: Reload or close the corresponding window. Records are removed automatically after their extension-host process exits.
+- No registered windows: Inspect the resolved registry directory and existence in `vscx doctor` (JSON: `checks.runtimeDirectory` and `checks.runtimeDirectoryExists`). Compare it with the extension's `registryDirPath` from a connected terminal. Match any explicit `VSCX_RUNTIME_DIR` override before checking extension installation or activation. The macOS default is `~/Library/Application Support/vscx/runtime`, resolved from the operating-system account home independently of `HOME` and temporary-directory variables. When upgrading from the temporary default, update both CLI and extension, reload each window, and recreate terminals retaining the old injected `VSCX_RUNTIME_DIR` (or use `VSCX: Open connected terminal`).
+- A stale window: Reload or close the corresponding window. Discovery prunes entries whose recorded PID no longer exists. PID reuse can leave an old record in place.
 - Unresolved terminal ownership: Wait for activation or terminal startup and retry. If it persists, inspect `vscx windows` and select `--window` explicitly.
 - An ambiguous window: Select an exact `--window` or `--workspace` target.
 - An untrusted workspace: Explain that VSCX is disabled for untrusted workspaces. The user must decide whether to trust it.
