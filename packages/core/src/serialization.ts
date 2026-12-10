@@ -105,10 +105,6 @@ function serializeValueAtDepth(
       };
     }
 
-    const vscodeTaggedValue = serializeVscodeValue(value, depth, context);
-
-    if (vscodeTaggedValue) return vscodeTaggedValue;
-
     if (Array.isArray(value)) {
       return value.map((entryValue) =>
         serializeValueAtDepth(entryValue, depth + 1, context),
@@ -118,6 +114,10 @@ function serializeValueAtDepth(
     const valuePrototype = Object.getPrototypeOf(value);
 
     if (valuePrototype !== Object.prototype && valuePrototype !== null) {
+      const vscodeTaggedValue = serializeVscodeValue(value, depth, context);
+
+      if (vscodeTaggedValue) return vscodeTaggedValue;
+
       const constructorName = value.constructor?.name;
 
       return buildUnserializableValue(

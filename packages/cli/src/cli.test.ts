@@ -1,9 +1,12 @@
 import * as assert from "node:assert/strict";
+import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as readline from "node:readline";
 import * as stream from "node:stream";
 import * as nodeTest from "node:test";
+import * as url from "node:url";
 
 import {
   createBridgeServer,
@@ -289,6 +292,96 @@ nodeTest.test("processes independent JSON-lines requests", async () => {
   } finally {
     await bridgeServer.close();
   }
+});
+
+nodeTest.test("responds to RPC lines while stdin remains open", { timeout: 5000 }, async (testContext) => {
+  const bridgeServer = await createTestBridgeServer();
+
+  testContext.after(() => bridgeServer.close());
+
+  const cliProcess = childProcess.spawn(process.execPath, [
+    url.fileURLToPath(new URL("./cli.js", import.meta.url)),
+    "rpc",
+    "--endpoint",
+    bridgeServer.endpoint,
+  ], {
+    env: { ...process.env, VSCX_TOKEN: "a-very-secret-token" },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  testContext.after(() => cliProcess.kill());
+
+  const cliProcessClosed = new Promise((resolve, reject) => {
+    cliProcess.once("error", reject);
+    cliProcess.once("close", (code, signal) => resolve([code, signal]));
+  });
+  const responseLines = readline.createInterface({ input: cliProcess.stdout });
+  const responseIterator = responseLines[Symbol.asyncIterator]();
+  let stderr = "";
+
+  cliProcess.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+
+  cliProcess.stdin.write('\r\n \t\r\n{"id":"one","op":"invalid"}\r\n');
+
+  const responseFirst = await responseIterator.next();
+
+  assert.equal(responseFirst.done, false);
+  assert.deepEqual(JSON.parse(responseFirst.value ?? ""), {
+    error: { code: "evaluation-failed", message: "Unsupported bridge operation invalid." },
+    id: "one",
+    ok: false,
+    protocolVersion,
+  });
+  assert.equal(cliProcess.stdin.writableEnded, false);
+
+  cliProcess.stdin.write('{"id":"two","op":"info"}\n');
+
+  const responseSecond = await responseIterator.next();
+
+  assert.equal(responseSecond.done, false);
+  assert.equal(JSON.parse(responseSecond.value ?? "").id, "two");
+  assert.equal(JSON.parse(responseSecond.value ?? "").ok, true);
+  assert.equal(cliProcess.stdin.writableEnded, false);
+
+  cliProcess.stdin.end('{"id":"three","op":"invalid"}');
+
+  const responseFinal = await responseIterator.next();
+
+  assert.equal(responseFinal.done, false);
+  assert.equal(JSON.parse(responseFinal.value ?? "").id, "three");
+  assert.equal((await responseIterator.next()).done, true);
+  assert.deepEqual(await cliProcessClosed, [1, null]);
+  assert.equal(stderr, "");
+});
+
+nodeTest.test("stops waiting for RPC input on SIGINT", {
+  skip: process.platform === "win32",
+  timeout: 5000,
+}, async (testContext) => {
+  const cliProcess = childProcess.spawn(process.execPath, [
+    url.fileURLToPath(new URL("./cli.js", import.meta.url)),
+    "rpc",
+  ], { stdio: ["pipe", "pipe", "pipe"] });
+
+  testContext.after(() => cliProcess.kill());
+
+  const cliProcessClosed = new Promise((resolve, reject) => {
+    cliProcess.once("error", reject);
+    cliProcess.once("close", (code, signal) => resolve([code, signal]));
+  });
+  const responseLines = readline.createInterface({ input: cliProcess.stdout });
+  const responseIterator = responseLines[Symbol.asyncIterator]();
+
+  cliProcess.stdin.write('{"id":"ready","op":"invalid"}\n');
+
+  const response = await responseIterator.next();
+
+  assert.equal(JSON.parse(response.value ?? "").id, "ready");
+  assert.equal(cliProcess.stdin.writableEnded, false);
+
+  cliProcess.kill("SIGINT");
+
+  assert.deepEqual(await cliProcessClosed, [1, null]);
 });
 
 nodeTest.test("preserves per-window failures during explicit fan-out", async () => {

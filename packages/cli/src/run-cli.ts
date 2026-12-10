@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as readline from "node:readline";
 import type * as stream from "node:stream";
 
 import {
@@ -331,15 +332,17 @@ async function runEvalCommand(commandContext: CommandContext): Promise<number> {
 }
 
 async function runRpcCommand(commandContext: CommandContext): Promise<number> {
-  const standardInputFileContent = await readStandardInputFileContent(
-    commandContext.stdin,
-  );
-  const requestLines = standardInputFileContent
-    .split(/\r?\n/)
-    .filter((requestLine) => requestLine.trim().length > 0);
+  const requestLines = readline.createInterface({
+    crlfDelay: Infinity,
+    input: commandContext.stdin,
+    signal: commandContext.signal,
+  });
   let exitCode = 0;
 
-  for (const requestLine of requestLines) {
+  for await (const requestLine of requestLines) {
+    if (commandContext.signal?.aborted) break;
+    if (requestLine.trim().length === 0) continue;
+
     try {
       const requestValue: unknown = JSON.parse(requestLine);
       const rpcRequest = buildRpcRequest(requestValue, commandContext.arguments.timeoutMs);

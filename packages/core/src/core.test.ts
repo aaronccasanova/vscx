@@ -88,7 +88,6 @@ nodeTest.test("serializes tagged values and cycles without throwing", () => {
     base64: "AQID",
   });
   assert.deepEqual(serializeValue({ line: 4, character: 8 }), {
-    $type: "vscode.Position",
     line: 4,
     character: 8,
   });
