@@ -98,6 +98,8 @@ printf '%s\n' \
 
 Input is one JSON object per line. Output is one response envelope per line. Supported `target` values are `"current"`, `"all"`, a window ID string, or an object with exactly one of `windowId`, `workspace`, or numeric `processId`, for example `{"op":"info","target":{"processId":12345}}`. Invalid or mixed selectors fail without falling back to the current window. A request can supply `code`, `input`, `jobId`, `query`, and `timeoutMs` as appropriate for its operation.
 
+Requests are delimited by LF and processed sequentially as complete lines arrive, and responses are emitted without waiting for stdin to close. CRLF is supported, and a bare CR inside a JSON request remains whitespace. Blank lines are ignored. A final request without a trailing newline is processed when stdin closes.
+
 Prefer `rpc` for a long-lived machine protocol. Prefer direct commands for interactive work and isolated actions.
 
 ## Recover from connection problems

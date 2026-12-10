@@ -69,7 +69,7 @@ Pass dynamic data through `--input` instead of interpolating it into JavaScript 
 
 ## Return useful JSON
 
-VSCX serializes results into bounded JSON. It recognizes common VS Code values such as `Uri`, `Position`, `Range`, `Location`, and `WorkspaceEdit`. Other class instances may become an `unsupported-prototype` marker.
+VSCX serializes results into bounded JSON. It recognizes common VS Code values such as `Uri`, `Position`, `Range`, `Location`, and `WorkspaceEdit`. Plain records retain their fields, including records from another JavaScript context or with names such as `line`, `character`, `start`, or `end`. Other class instances may become an `unsupported-prototype` marker.
 
 Map API results into small plain objects containing only fields needed for the task. Convert enum values into meaningful names when practical. Avoid returning complete documents, extension objects, diagnostics, symbols, or command catalogs when counts and selected fields answer the question.
 
