@@ -1,9 +1,10 @@
 import * as assert from "node:assert/strict";
 import * as nodeTest from "node:test";
+import * as vm from "node:vm";
 
 import { serializeValue } from "./serialization.js";
 
-nodeTest.test("preserves plain records that resemble VS Code values", () => {
+nodeTest.test("preserves local and cross-realm plain records that resemble VS Code values", () => {
   const positionRecord = { line: 1, character: 2, label: "match" };
   const rangeRecord = { start: positionRecord, end: positionRecord, label: "range" };
   const uriRecord = {
@@ -17,8 +18,10 @@ nodeTest.test("preserves plain records that resemble VS Code values", () => {
   };
   const locationRecord = { uri: uriRecord, range: rangeRecord, label: "location" };
   const records = [
-    { line: 1, character: 2 },
     positionRecord,
+    { line: 1, character: 2 },
+    { ...positionRecord, constructor: "match metadata" },
+    { label: "ordinary record" },
     { start: {}, end: {}, label: "interval" },
     rangeRecord,
     uriRecord,
@@ -29,11 +32,98 @@ nodeTest.test("preserves plain records that resemble VS Code values", () => {
   assert.deepEqual(serializeValue(records), records);
   assert.deepEqual(serializeValue({ records }), { records });
 
+  const collectionFromVm: unknown = vm.runInNewContext(`({ records: ${JSON.stringify(records)} })`);
+
+  // Compare transport JSON, as Array.map preserves the source array's realm.
+  assert.equal(JSON.stringify(serializeValue(collectionFromVm)), JSON.stringify({ records }));
+
   for (const record of records) {
     const recordWithNullPrototype = Object.assign(Object.create(null), record);
 
     assert.deepEqual(serializeValue(recordWithNullPrototype), record);
+
+    const recordFromVm: unknown = vm.runInNewContext(`(${JSON.stringify(record)})`);
+
+    assert.notEqual(Object.getPrototypeOf(recordFromVm), Object.prototype);
+    assert.deepEqual(serializeValue(recordFromVm), record);
   }
+});
+
+nodeTest.test("handles an own constructor getter on a cross-realm plain record", () => {
+  const recordFromVm: unknown = vm.runInNewContext(`({
+    line: 1,
+    character: 2,
+    label: "match",
+    get constructor() {
+      throw "constructor unavailable";
+    },
+  })`);
+
+  assert.deepEqual(serializeValue(recordFromVm), {
+    line: 1,
+    character: 2,
+    label: "match",
+    constructor: { $type: "property-error", message: "constructor unavailable" },
+  });
+});
+
+nodeTest.test("rejects cross-realm class instances and custom prototypes", () => {
+  const unsupportedValues = [
+    {
+      expression: 'new (class ExtensionHostObject { label = "custom"; })()',
+      description: "ExtensionHostObject",
+    },
+    {
+      expression: 'new (class Object { label = "custom"; })()',
+      description: "Object",
+    },
+    {
+      expression: `(() => {
+        const CustomRecord = class Object { label = "custom"; };
+
+        Object.setPrototypeOf(CustomRecord.prototype, null);
+
+        return new CustomRecord();
+      })()`,
+      description: "Object",
+    },
+    {
+      expression: 'Object.assign(Object.create({}), { label: "custom" })',
+      description: "Object",
+    },
+    {
+      expression: 'Object.assign(Object.create(Object.create(null)), { label: "custom" })',
+    },
+    {
+      expression: 'Object.assign(Object.create(Object.assign(Object.create(null), { constructor: Object })), { label: "custom" })',
+      description: "Object",
+    },
+  ];
+
+  for (const unsupportedValue of unsupportedValues) {
+    const valueFromVm: unknown = vm.runInNewContext(unsupportedValue.expression);
+
+    assert.deepEqual(serializeValue(valueFromVm), {
+      $type: "unserializable",
+      reason: "unsupported-prototype",
+      ...(unsupportedValue.description ? { description: unsupportedValue.description } : {}),
+    });
+  }
+});
+
+nodeTest.test("retains VS Code tags for cross-realm class instances", () => {
+  const positionFromVm: unknown = vm.runInNewContext(`
+    new (class Position {
+      line = 1;
+      character = 2;
+    })()
+  `);
+
+  assert.deepEqual(serializeValue(positionFromVm), {
+    $type: "vscode.Position",
+    line: 1,
+    character: 2,
+  });
 });
 
 nodeTest.test("handles property errors in records that resemble VS Code values", () => {

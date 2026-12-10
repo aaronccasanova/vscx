@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as readline from "node:readline";
-import type * as stream from "node:stream";
+import * as stream from "node:stream";
+import * as stringDecoder from "node:string_decoder";
 
 import {
   createBridgeRequest,
@@ -332,11 +332,7 @@ async function runEvalCommand(commandContext: CommandContext): Promise<number> {
 }
 
 async function runRpcCommand(commandContext: CommandContext): Promise<number> {
-  const requestLines = readline.createInterface({
-    crlfDelay: Infinity,
-    input: commandContext.stdin,
-    signal: commandContext.signal,
-  });
+  const requestLines = readRpcRequestLines(commandContext);
   let exitCode = 0;
 
   for await (const requestLine of requestLines) {
@@ -375,6 +371,41 @@ async function runRpcCommand(commandContext: CommandContext): Promise<number> {
   }
 
   return exitCode;
+}
+
+async function* readRpcRequestLines(
+  commandContext: CommandContext,
+): AsyncGenerator<string> {
+  // Cancelling the CLI closes stdin to wake a pending read.
+  const stdin = commandContext.signal
+    ? stream.addAbortSignal(commandContext.signal, commandContext.stdin)
+    : commandContext.stdin;
+  const decoder = new stringDecoder.StringDecoder("utf8");
+  let pendingLine = "";
+
+  try {
+    for await (const inputChunk of stdin) {
+      pendingLine += decoder.write(
+        Buffer.isBuffer(inputChunk) ? inputChunk : Buffer.from(inputChunk),
+      );
+
+      let newlineIndex = pendingLine.indexOf("\n");
+
+      // Bare CR is valid JSON whitespace, so only LF ends a request.
+      while (newlineIndex !== -1) {
+        yield pendingLine.slice(0, newlineIndex);
+
+        pendingLine = pendingLine.slice(newlineIndex + 1);
+        newlineIndex = pendingLine.indexOf("\n");
+      }
+    }
+
+    pendingLine += decoder.end();
+
+    if (pendingLine.length > 0) yield pendingLine;
+  } catch (error) {
+    if (!commandContext.signal?.aborted) throw error;
+  }
 }
 
 async function runJobsCommand(commandContext: CommandContext): Promise<number> {

@@ -354,6 +354,138 @@ nodeTest.test("responds to RPC lines while stdin remains open", { timeout: 5000 
   assert.equal(stderr, "");
 });
 
+nodeTest.test("preserves bare CR whitespace within an RPC line before EOF", { timeout: 5000 }, async (testContext) => {
+  const cliProcess = childProcess.spawn(process.execPath, [
+    url.fileURLToPath(new URL("./cli.js", import.meta.url)),
+    "rpc",
+  ], { stdio: ["pipe", "pipe", "pipe"] });
+
+  testContext.after(() => cliProcess.kill());
+
+  const cliProcessClosed = new Promise((resolve, reject) => {
+    cliProcess.once("error", reject);
+    cliProcess.once("close", (code, signal) => resolve([code, signal]));
+  });
+  const responseLines = readline.createInterface({ input: cliProcess.stdout });
+  const responseIterator = responseLines[Symbol.asyncIterator]();
+
+  cliProcess.stdin.write('{"id":"one",\r"op":"invalid"}\n');
+
+  const response = await responseIterator.next();
+
+  assert.equal(response.done, false);
+  assert.deepEqual(JSON.parse(response.value ?? ""), {
+    error: { code: "evaluation-failed", message: "Unsupported bridge operation invalid." },
+    id: "one",
+    ok: false,
+    protocolVersion,
+  });
+  assert.equal(cliProcess.stdin.writableEnded, false);
+
+  cliProcess.stdin.end();
+
+  assert.equal((await responseIterator.next()).done, true);
+  assert.deepEqual(await cliProcessClosed, [1, null]);
+});
+
+nodeTest.test("frames RPC chunks without changing CR whitespace or split UTF-8", async () => {
+  const requestBytes = Buffer.from('"op":"invalid"}\n{"id":"caf\u00e9","op":"invalid"}\r\n{"id":"three","op":"invalid"}\n{"id":"tail","op":"invalid"}');
+  const utf8SplitIndex = requestBytes.indexOf(Buffer.from("\u00e9")) + 1;
+  const stdin = stream.Readable.from([
+    Buffer.from(' \r\n{"id":"one",\r'),
+    requestBytes.subarray(0, utf8SplitIndex),
+    requestBytes.subarray(utf8SplitIndex),
+  ]);
+  const cliResult = await runTestCliWithEnvironment(["rpc"], stdin, {});
+  const responses = cliResult.stdout.trim().split("\n").map((line) => JSON.parse(line));
+
+  assert.deepEqual(responses.map((response) => response.id), ["one", "caf\u00e9", "three", "tail"]);
+  assert.ok(responses.every((response) => response.error.message === "Unsupported bridge operation invalid."));
+  assert.equal(cliResult.exitCode, 1);
+  assert.equal(cliResult.stderr, "");
+});
+
+nodeTest.test("reports RPC input stream errors through the CLI error boundary", async () => {
+  const stdin = new stream.Readable({
+    read() {
+      this.destroy(new Error("RPC input failed"));
+    },
+  });
+  const abortController = new AbortController();
+  const cliResult = await runTestCliWithEnvironment(["rpc"], stdin, {}, abortController.signal);
+
+  assert.deepEqual(cliResult, { exitCode: 1, stderr: "vscx: RPC input failed\n", stdout: "" });
+});
+
+nodeTest.test("cancels RPC input before reading or while waiting without extra errors", { timeout: 5000 }, async () => {
+  for (const abortBeforeReading of [true, false]) {
+    const stdin = new stream.PassThrough();
+    const abortController = new AbortController();
+
+    if (abortBeforeReading) abortController.abort();
+
+    const cliResultPromise = runTestCliWithEnvironment(["rpc"], stdin, {}, abortController.signal);
+
+    abortController.abort();
+
+    const cliResult = await cliResultPromise;
+
+    assert.deepEqual(cliResult, { exitCode: 0, stderr: "", stdout: "" });
+    assert.equal(stdin.destroyed, true);
+  }
+});
+
+nodeTest.test("cancels an active RPC request without dispatching queued lines", { timeout: 5000 }, async (testContext) => {
+  let resolveRequestStarted!: () => void;
+  let resolveRequestReleased!: () => void;
+  const requestStarted = new Promise<void>((resolve) => { resolveRequestStarted = resolve; });
+  const requestReleased = new Promise<void>((resolve) => { resolveRequestReleased = resolve; });
+  const requestIds: string[] = [];
+  const bridgeServer = await createBridgeServer({
+    extensionVersion: "0.0.1",
+    handleRequest: async ({ request }) => {
+      requestIds.push(request.id);
+      resolveRequestStarted();
+
+      await requestReleased;
+
+      return null;
+    },
+    token: "a-very-secret-token",
+    windowId: "window-test",
+  });
+
+  testContext.after(async () => {
+    resolveRequestReleased();
+    await bridgeServer.close();
+  });
+
+  const stdin = new stream.PassThrough();
+  const abortController = new AbortController();
+  const cliResultPromise = runTestCliWithEnvironment(
+    ["rpc", "--endpoint", bridgeServer.endpoint],
+    stdin,
+    { VSCX_TOKEN: "a-very-secret-token" },
+    abortController.signal,
+  );
+
+  stdin.write('{"id":"one","op":"info"}\n{"id":"two","op":"info"}\n');
+
+  await requestStarted;
+
+  abortController.abort();
+  resolveRequestReleased();
+
+  const cliResult = await cliResultPromise;
+  const response = JSON.parse(cliResult.stdout);
+
+  assert.deepEqual(requestIds, ["one"]);
+  assert.equal(response.id, "one");
+  assert.equal(response.error.code, "request-cancelled");
+  assert.equal(cliResult.exitCode, 1);
+  assert.equal(cliResult.stderr, "");
+});
+
 nodeTest.test("stops waiting for RPC input on SIGINT", {
   skip: process.platform === "win32",
   timeout: 5000,
@@ -640,8 +772,9 @@ function writeTestRuntimeRegistryEntry(
 
 async function runTestCliWithEnvironment(
   args: string[],
-  standardInputFileContent: string,
+  standardInput: string | stream.Readable,
   environment: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
 ): Promise<{ exitCode: number; stderr: string; stdout: string }> {
   let standardOutputFileContent = "";
   let standardErrorFileContent = "";
@@ -661,8 +794,9 @@ async function runTestCliWithEnvironment(
     args,
     currentDirPath: process.cwd(),
     environment,
+    signal,
     stderr,
-    stdin: stream.Readable.from([standardInputFileContent]),
+    stdin: typeof standardInput === "string" ? stream.Readable.from([standardInput]) : standardInput,
     stdout,
   });
 

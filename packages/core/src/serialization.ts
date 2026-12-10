@@ -17,6 +17,7 @@ interface SerializeValueContext {
 const defaultMaximumDepth = 12;
 const defaultMaximumEntries = 10_000;
 const defaultMaximumStringLength = 1_000_000;
+const objectConstructorSource = Function.prototype.toString.call(Object);
 
 export function serializeValue(
   value: unknown,
@@ -111,9 +112,7 @@ function serializeValueAtDepth(
       );
     }
 
-    const valuePrototype = Object.getPrototypeOf(value);
-
-    if (valuePrototype !== Object.prototype && valuePrototype !== null) {
+    if (!isPlainRecord(value)) {
       const vscodeTaggedValue = serializeVscodeValue(value, depth, context);
 
       if (vscodeTaggedValue) return vscodeTaggedValue;
@@ -150,6 +149,25 @@ function serializeValueAtDepth(
   } finally {
     context.seenValues.delete(value);
   }
+}
+
+function isPlainRecord(value: object): boolean {
+  const valuePrototype = Object.getPrototypeOf(value);
+
+  if (valuePrototype === Object.prototype || valuePrototype === null) return true;
+  if (Object.getPrototypeOf(valuePrototype) !== null) return false;
+
+  const valueConstructor: unknown = Object.getOwnPropertyDescriptor(
+    valuePrototype,
+    "constructor",
+  )?.value;
+
+  if (typeof valueConstructor !== "function") return false;
+
+  return (
+    Object.getOwnPropertyDescriptor(valueConstructor, "prototype")?.value === valuePrototype &&
+    Function.prototype.toString.call(valueConstructor) === objectConstructorSource
+  );
 }
 
 function serializeVscodeValue(
